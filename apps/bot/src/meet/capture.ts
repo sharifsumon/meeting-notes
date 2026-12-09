@@ -9,10 +9,10 @@
 export function installAudioCapture() {
   type Win = typeof window & {
     __mfChunk?: (b64: string) => Promise<void>;
-    __mfStart?: () => void;
+    __mfStart?: (record?: boolean) => void;
     __mfStop?: () => Promise<void>;
     __mfTrackCount?: () => number;
-    __mfLevel?: () => { peak: number; rms: number; tracks: number; liveTracks: number };
+    __mfLevel?: () => { peak: number; rms: number; tracks: number; liveTracks: number; state: string; mutedTracks: number };
   };
   const w = window as Win;
 
@@ -60,8 +60,11 @@ export function installAudioCapture() {
       reader.readAsDataURL(blob);
     });
 
-  w.__mfStart = () => {
-    if (recorder) return;
+  let started = false;
+  /** Starts the clock and level meter, and records the tracks unless record is false (another recorder is used). */
+  w.__mfStart = (record = true) => {
+    if (started) return;
+    started = true;
     (w as Win & { __mfT0?: number }).__mfT0 = performance.now();
     ctx = new AudioContext();
     dest = ctx.createMediaStreamDestination();
@@ -85,6 +88,9 @@ export function installAudioCapture() {
       samples += buf.length;
     }, 1_000);
     tracks.filter((t) => t.readyState === "live").forEach(connect);
+    // Chrome can create the context suspended; a suspended context hears nothing.
+    if (ctx.state !== "running") void ctx.resume().catch(() => {});
+    if (!record) return;
 
     recorder = new MediaRecorder(dest.stream, { mimeType: "audio/webm;codecs=opus", audioBitsPerSecond: 64_000 });
     recorder.ondataavailable = async (e) => {
@@ -111,6 +117,9 @@ export function installAudioCapture() {
       rms: samples ? Math.sqrt(sumSquares / samples) : 0,
       tracks: connected.size,
       liveTracks: tracks.filter((t) => t.readyState === "live").length,
+      // For diagnosing silence: a suspended context, or tracks Meet sends nothing on.
+      state: ctx?.state ?? "none",
+      mutedTracks: tracks.filter((t) => t.readyState === "live" && t.muted).length,
     };
     peak = 0;
     sumSquares = 0;

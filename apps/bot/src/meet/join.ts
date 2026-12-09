@@ -6,6 +6,7 @@ import { chromium, type BrowserContext, type Page } from "playwright-core";
 import { config, headless } from "../config";
 import { installAudioCapture, installCaptionWatcher } from "./capture";
 import { dedupeNames, isBotName } from "./names";
+import { createSinkRecorder, pulseAvailable, type SinkRecorder } from "./pulse";
 
 export class JoinFailed extends Error {
   constructor(
@@ -17,7 +18,11 @@ export class JoinFailed extends Error {
   }
 }
 
+export type AudioCapture = "auto" | "system" | "webrtc";
+
 export type MeetSessionOptions = {
+  /** How to record the call's audio; defaults to BOT_AUDIO_CAPTURE. */
+  audioCapture?: AudioCapture;
   url: string;
   botName: string;
   /** Called with each recorded audio chunk (base64 webm/opus). */
@@ -122,8 +127,10 @@ export async function copyProfile(from: string, to: string) {
  * guest. A bot that starts while another holds the profile signs in from a copy of it, deleted when
  * its browser closes; the original stays the one Google keeps refreshing.
  */
-export async function launchContext(): Promise<BrowserContext> {
+export async function launchContext(audioSink?: string): Promise<BrowserContext> {
   const options = { permissions: ["microphone", "camera"], locale: "en-US" };
+  // Chrome plays the call into the bot's own audio sink, where it is recorded.
+  const env = audioSink ? { ...process.env, PULSE_SINK: audioSink } : undefined;
   if (config.BOT_PROFILE_DIR) {
     const original = !profileInUse;
     profileInUse ||= original;
@@ -139,6 +146,7 @@ export async function launchContext(): Promise<BrowserContext> {
         ...options,
         executablePath: config.CHROME_PATH,
         headless,
+        env,
         args: [...BROWSER_ARGS, ...(await blankMediaArgs())],
       });
       context.on("close", () => void release());
@@ -151,6 +159,7 @@ export async function launchContext(): Promise<BrowserContext> {
   const browser = await chromium.launch({
     executablePath: config.CHROME_PATH,
     headless,
+    env,
     args: [...BROWSER_ARGS, ...(await blankMediaArgs())],
   });
   const context = await browser.newContext(options);
@@ -201,7 +210,14 @@ export type SpeakerTurn = { name: string; startMs: number; endMs: number };
 
 export async function recordMeet(opts: MeetSessionOptions): Promise<MeetRecording> {
   const log = opts.log ?? console.log;
-  const context = await launchContext();
+  const system = await systemRecorder(opts.audioCapture ?? config.BOT_AUDIO_CAPTURE, log);
+  let context: BrowserContext;
+  try {
+    context = await launchContext(system?.sink);
+  } catch (err) {
+    await system?.close();
+    throw err;
+  }
   open.add(context);
   try {
     const page = await context.newPage();
@@ -218,8 +234,10 @@ export async function recordMeet(opts: MeetSessionOptions): Promise<MeetRecordin
     const joinedAt = new Date();
     log("In the meeting; recording");
 
-    await page.evaluate(() => (window as unknown as { __mfStart: () => void }).__mfStart());
-    const levelTimer = setInterval(() => void logLevel(page, log), opts.levelLogMs ?? 60_000);
+    // With a system recorder, the page's own recorder only measures levels, for comparison.
+    if (system) system.start(opts.onChunk);
+    await page.evaluate((record) => (window as unknown as { __mfStart: (r: boolean) => void }).__mfStart(record), !system);
+    const levelTimer = setInterval(() => void logLevel(page, log, system), opts.levelLogMs ?? 60_000);
     await Promise.resolve(opts.onAdmitted?.(joinedAt)).catch((err) => log(`Status update failed: ${err}`));
     // The lobby's camera and mic switches don't always stick; the bot shows no picture and makes no sound.
     for (const name of [/turn off camera/i, /turn off microphone/i]) {
@@ -260,6 +278,7 @@ export async function recordMeet(opts: MeetSessionOptions): Promise<MeetRecordin
     await page
       .evaluate(() => (window as unknown as { __mfStop: () => Promise<void> }).__mfStop())
       .catch((err) => log(`Stopping recorder failed: ${err}`));
+    await system?.stop();
     await page.getByRole("button", { name: /leave call/i }).click({ timeout: 5_000 }).catch(() => {});
     // Signed in, Meet shows the bot under its Google account's name rather than the name it asked to join with.
     const botNames = [opts.botName, config.BOT_ACCOUNT_NAME];
@@ -275,20 +294,58 @@ export async function recordMeet(opts: MeetSessionOptions): Promise<MeetRecordin
   } finally {
     open.delete(context);
     await context.close().catch(() => {});
+    // Stopped by a restart: keep what the system recorder has so far.
+    await system?.close();
+  }
+}
+
+/**
+ * The bot's own audio sink when BOT_AUDIO_CAPTURE allows it and PulseAudio works. Without one (or if
+ * making the sink fails), the page records Meet's WebRTC tracks itself.
+ */
+async function systemRecorder(mode: AudioCapture, log: (m: string) => void): Promise<SinkRecorder | null> {
+  if (mode === "webrtc") return null;
+  // Headless Chrome plays no sound at all.
+  if (headless) {
+    if (mode === "system") throw new JoinFailed("System audio needs a visible Chrome (BOT_HEADLESS=false)", "error");
+    return null;
+  }
+  if (!(await pulseAvailable(log))) {
+    if (mode === "system") throw new JoinFailed("PulseAudio isn't available for recording", "error");
+    return null;
+  }
+  try {
+    return await createSinkRecorder(log);
+  } catch (err) {
+    if (mode === "system") throw err;
+    log(`Couldn't make an audio sink (${err}); recording the WebRTC tracks in the page`);
+    return null;
   }
 }
 
 const dbfs = (v: number) => (v > 0 ? `${(20 * Math.log10(v)).toFixed(0)} dBFS` : "silent");
 
+type PageLevel = { peak: number; rms: number; tracks: number; liveTracks: number; state: string; mutedTracks: number };
+
 /** Logs what the recorder heard since the last check, so silent recordings can be diagnosed. */
-async function logLevel(page: Page, log: (m: string) => void) {
-  const level = await page
-    .evaluate(() => (window as unknown as { __mfLevel: () => { peak: number; rms: number; tracks: number; liveTracks: number } }).__mfLevel())
-    .catch(() => null);
-  if (!level) return;
-  log(`Audio level: peak ${dbfs(level.peak)}, average ${dbfs(level.rms)}; ${level.liveTracks} of ${level.tracks} audio tracks live`);
+async function logLevel(page: Page, log: (m: string) => void, system: SinkRecorder | null) {
+  const level = await page.evaluate(() => (window as unknown as { __mfLevel: () => PageLevel }).__mfLevel()).catch(() => null);
+  const tap = level
+    ? `peak ${dbfs(level.peak)}, average ${dbfs(level.rms)}; ${level.liveTracks} of ${level.tracks} audio tracks live` +
+      (level.mutedTracks ? `, ${level.mutedTracks} muted` : "") +
+      (level.state !== "running" ? `; audio context ${level.state}` : "")
+    : "unavailable";
+  // The level of what is being recorded decides whether the bot only hears silence.
+  let recorded: number | null;
+  if (system) {
+    recorded = system.takePeak();
+    log(`Audio level: peak ${recorded === null ? "unknown" : dbfs(recorded)} (system audio); page tracks: ${tap}`);
+  } else {
+    recorded = level?.peak ?? null;
+    log(`Audio level: ${tap}`);
+  }
   // About -60 dBFS: nothing but silence (or the odd click) since the last check.
-  if (level.peak < 0.001) log(`Only hearing silence (${level.tracks} audio tracks)`);
+  if (recorded !== null && recorded < 0.001) log(`Only hearing silence (${level?.tracks ?? 0} audio tracks)`);
 }
 
 const BLOCKED_MESSAGE = config.BOT_PROFILE_DIR
@@ -613,12 +670,26 @@ async function waitForEnd(page: Page, { leaveBy, aloneTimeoutMs, owner, ownerGon
   let ownerGoneSince: number | null = null;
   let nextCaptionTry = Date.now() + CAPTION_RETRY_MS;
   let captionRetries = 0;
+  let endedTextSeen = false;
 
   for (;;) {
     if (Date.now() >= leaveBy.getTime()) return "scheduled end passed";
     if (page.isClosed()) return "page closed";
-    if (await ended.first().isVisible().catch(() => false)) return "meeting ended or bot removed";
-    if (!(await inCall.isVisible().catch(() => false))) return "no longer in the call";
+    const stillInCall = await inCall.isVisible().catch(() => false);
+    if (await ended.first().isVisible().catch(() => false)) {
+      // Meet also shows these words in toasts and chat (say, while someone drops out and rejoins). The bot
+      // has only been put out of the call once its Leave call button is gone too.
+      if (!stillInCall) return "meeting ended or bot removed";
+      if (!endedTextSeen) log(`Saw "${await ended.first().innerText().catch(() => "?")}" but the bot is still in the call; staying`);
+      endedTextSeen = true;
+    } else endedTextSeen = false;
+    if (!stillInCall) {
+      // Meet's toolbar can blink out for a moment (a reconnect, a layout change): look again before leaving.
+      await sleep(3_000);
+      if (!(await inCall.isVisible().catch(() => false))) {
+        return (await ended.first().isVisible().catch(() => false)) ? "meeting ended or bot removed" : "no longer in the call";
+      }
+    }
 
     const people = await participants(page);
     people?.forEach((p) => seen.add(p.trim()));
