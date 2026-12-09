@@ -10,14 +10,11 @@ const ITEMS = [
   { href: "/settings", label: "Settings", icon: "settings" },
 ] as const;
 
-// Shown only to people listed in ADMIN_EMAILS; the page itself checks again.
-const ADMIN_ITEM = { href: "/admin", label: "Admin", icon: "spark" } as const;
-
-export function SideNav({ upcoming, admin = false }: { upcoming: number; admin?: boolean }) {
+export function SideNav({ upcoming }: { upcoming: number }) {
   const pathname = usePathname();
   return (
     <div className="flex gap-1 md:flex-col">
-      {[...ITEMS, ...(admin ? [ADMIN_ITEM] : [])].map((item) => {
+      {ITEMS.map((item) => {
         const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
         return (
           <Link
@@ -40,7 +37,7 @@ export function SideNav({ upcoming, admin = false }: { upcoming: number; admin?:
   );
 }
 
-const TITLES: Record<string, string> = { meetings: "Meetings", calendar: "Calendar", settings: "Settings", admin: "Admin" };
+const TITLES: Record<string, string> = { meetings: "Meetings", calendar: "Calendar", settings: "Settings" };
 
 export function Breadcrumb() {
   const [section, sub] = usePathname().split("/").filter(Boolean);
