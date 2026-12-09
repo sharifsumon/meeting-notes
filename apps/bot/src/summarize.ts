@@ -14,6 +14,7 @@ import { and, eq, inArray, isNull, like, not, or, sql } from "drizzle-orm";
 import { config } from "./config";
 import { db } from "./db";
 import { dedupeNames, isBotName } from "./meet/names";
+import { asTask, geminiTokens, groqTokens, recordUsage, withUsage } from "./usage";
 import { ownGeminiKey } from "./user-keys";
 
 export type MeetingNotes = NoteContent;
@@ -191,6 +192,7 @@ export function groq(apiKey: string, model: string): Summarizer {
         throw new Error(`Groq returned ${res.status}: ${error}`);
       }
       const body = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+      recordUsage({ provider: "groq", model, ...groqTokens(body) });
       const content = body.choices?.[0]?.message?.content;
       if (!content) throw new Error("Groq returned no content");
       return content;
@@ -274,6 +276,7 @@ export function geminiNotes(apiKey: string, model: string): Summarizer {
       }
       if (!res.ok) throw new Error(`Gemini returned ${res.status}: ${(await res.text()).slice(0, 300)}`);
       const body = (await res.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
+      recordUsage({ provider: "gemini", model, ...geminiTokens(body) });
       const content = body.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("");
       if (!content) throw new Error("Gemini returned no content");
       return content;
@@ -359,6 +362,7 @@ export async function summarizePending(writerFor: (geminiKey?: string) => Summar
       title: meetings.title,
       participants: botSessions.participants,
       segments: transcripts.segments,
+      userId: users.id,
       geminiKey: users.geminiApiKey,
     })
     .from(botSessions)
@@ -379,15 +383,20 @@ export async function summarizePending(writerFor: (geminiKey?: string) => Summar
   for (const s of pending) {
     const log = (msg: string) => console.log(`[summarize ${s.sessionId}] ${msg}`);
     try {
-      const provider = writerFor(ownGeminiKey(s.geminiKey));
+      const ownKey = ownGeminiKey(s.geminiKey);
+      const provider = writerFor(ownKey);
+      // Counts this call's tokens for the admin panel.
+      const usage = { userId: s.userId, meetingId: s.meetingId, task: "notes" as const, ownKey: Boolean(ownKey) };
       log(`Summarizing ${s.segments.length} segments with ${provider.name}`);
       // Sessions recorded before the bot left itself out list it as a participant.
       const participants = dedupeNames(s.participants.filter((n) => !isBotName(n, [config.BOT_ACCOUNT_NAME])));
       // Notes are in English, with a Bangla copy when NOTES_BANGLA is on. The calendar event's title is
       // left out: data from Google's APIs never goes to an AI service (Google verification, Limited Use).
-      const result = await provider.summarize({ segments: s.segments, participants, language: "English" });
+      const result = await withUsage(usage, () => provider.summarize({ segments: s.segments, participants, language: "English" }));
       const translations: Record<string, MeetingNotes> =
-        config.NOTES_BANGLA === "true" ? { bn: await provider.translate(result, "Bangla (বাংলা)") } : {};
+        config.NOTES_BANGLA === "true"
+          ? { bn: await withUsage(usage, () => asTask("translate", () => provider.translate(result, "Bangla (বাংলা)"))) }
+          : {};
       await db
         .insert(notes)
         .values({ meetingId: s.meetingId, ...result, minutes: result.minutes ?? null, translations })

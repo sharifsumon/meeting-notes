@@ -11,6 +11,8 @@ const schema = z.object({
   AUTH_MICROSOFT_ENTRA_ID_ID: z.string().min(1).optional(),
   AUTH_MICROSOFT_ENTRA_ID_SECRET: z.string().min(1).optional(),
   STORAGE_DIR: z.string().min(1).default("/var/lib/meetingnotes/recordings"),
+  // Comma-separated emails that can open the admin panel (/admin). Nobody can when unset.
+  ADMIN_EMAILS: z.string().default(""),
 });
 
 let cached: z.infer<typeof schema> | undefined;

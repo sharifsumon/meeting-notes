@@ -251,7 +251,37 @@ export const notes = pgTable("notes", {
   updatedAt: updatedAt(),
 });
 
+// ---------------------------------------------------------------------------
+// AI usage (what each call cost in tokens and audio, for the admin panel)
+// ---------------------------------------------------------------------------
+
+/**
+ * One request to an AI service: Gemini or Groq tokens, or seconds of audio for Deepgram and Whisper.
+ * Rows outlive deleted users and meetings so totals don't shrink.
+ */
+export const aiUsage = pgTable(
+  "ai_usage",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: text("user_id").references(() => users.id, { onDelete: "set null" }),
+    meetingId: uuid("meeting_id").references(() => meetings.id, { onDelete: "set null" }),
+    // gemini, groq or deepgram.
+    provider: text("provider").notNull(),
+    model: text("model").notNull(),
+    // transcribe, notes or translate.
+    task: text("task").notNull(),
+    inputTokens: integer("input_tokens").notNull().default(0),
+    outputTokens: integer("output_tokens").notNull().default(0),
+    audioSeconds: integer("audio_seconds").notNull().default(0),
+    // Paid with the user's own Gemini key from Settings rather than the server's.
+    ownKey: boolean("own_key").notNull().default(false),
+    createdAt: createdAt(),
+  },
+  (t) => [index("ai_usage_created_idx").on(t.createdAt), index("ai_usage_user_idx").on(t.userId)],
+);
+
 export type User = typeof users.$inferSelect;
 export type Calendar = typeof calendars.$inferSelect;
 export type Meeting = typeof meetings.$inferSelect;
 export type BotSession = typeof botSessions.$inferSelect;
+export type AiUsage = typeof aiUsage.$inferSelect;
