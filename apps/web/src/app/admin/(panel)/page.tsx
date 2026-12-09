@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { LocalTime } from "@/components/local-time";
-import { requireAdmin } from "@/lib/admin";
+import { requireAdmin } from "@/lib/admin-auth";
 import { RANGES, type RangeId, usageStats, userStats } from "@/lib/admin-stats";
 
 export const dynamic = "force-dynamic";
