@@ -9,6 +9,7 @@ import { meetCode } from "@/lib/meeting-links";
 import { listOutlookCalendars, listOutlookEvents } from "@/lib/microsoft/calendar";
 import { MICROSOFT_PROVIDER, MicrosoftApiError } from "@/lib/microsoft/client";
 import { normalizeOutlookEvent, outlookGuestEmails } from "@/lib/microsoft/normalize";
+import { recordEnabledOnResync } from "@/lib/record-on-resync";
 
 const LOOKBACK_MS = 60 * 60 * 1000;
 const LOOKAHEAD_MS = 14 * 24 * 60 * 60 * 1000;
@@ -119,18 +120,13 @@ export async function syncMeetings(userId: string) {
     }
 
     for (const { guests, ...e } of events) {
+      // Upcoming Meet calls get the notetaker when the user records automatically.
+      const recordable = autoRecord && e.platform === "google_meet" && !e.cancelled && e.endsAt.getTime() > now;
       const [row] = await db()
         .insert(meetings)
-        .values({
-          userId,
-          calendarId: cal.id,
-          ...e,
-          // New upcoming Meet calls get the notetaker when the user records automatically.
-          recordEnabled: autoRecord && e.platform === "google_meet" && !e.cancelled && e.endsAt.getTime() > now,
-        })
+        .values({ userId, calendarId: cal.id, ...e, recordEnabled: recordable })
         .onConflictDoUpdate({
           target: [meetings.calendarId, meetings.externalEventId],
-          // recordEnabled is the user's choice; never overwrite it from the calendar.
           set: {
             title: e.title,
             startsAt: e.startsAt,
@@ -138,6 +134,7 @@ export async function syncMeetings(userId: string) {
             meetingUrl: e.meetingUrl,
             platform: e.platform,
             cancelled: e.cancelled,
+            recordEnabled: recordEnabledOnResync(recordable, new Date(now)),
           },
         })
         .returning({ id: meetings.id });
