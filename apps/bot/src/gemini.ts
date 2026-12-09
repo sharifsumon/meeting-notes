@@ -3,6 +3,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { geminiTokens, recordUsage } from "./usage";
 import type { WhisperSegment } from "./whisper";
 
 const run = promisify(execFile);
@@ -58,6 +59,7 @@ export function gemini(apiKey: string, model = "gemini-3.8-flash") {
       }
       if (!res.ok) throw new Error(`Gemini returned ${res.status}: ${(await res.text()).slice(0, 300)}`);
       const body = (await res.json()) as GeminiResponse;
+      recordUsage({ provider: "gemini", model, ...geminiTokens(body) });
       const candidate = body.candidates?.[0];
       const text = candidate?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
       try {

@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 import { auth, signOut } from "@/auth";
 import { Toaster } from "@/components/toast";
 import { Logo, initials } from "@/components/ui";
+import { isAdmin } from "@/lib/admin";
 import { db } from "@/lib/db";
 import { requireUserId } from "@/lib/session";
 import { Breadcrumb, SideNav } from "./nav";
@@ -42,7 +43,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
           <Logo />
           <span className="text-[19px] font-extrabold tracking-[-0.02em]">MinuteFlow</span>
         </Link>
-        <SideNav upcoming={upcoming?.n ?? 0} />
+        <SideNav upcoming={upcoming?.n ?? 0} admin={await isAdmin(userId)} />
       </nav>
       <div className="flex min-w-0 flex-[999_1_560px] flex-col">
         <header className="flex flex-wrap items-center gap-4 border-b border-line bg-white px-4 py-3.5 md:px-8">

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { TranscriptSegment } from "@minuteflow/db";
+import { recordUsage } from "./usage";
 
 const run = promisify(execFile);
 
@@ -46,7 +47,9 @@ export function groqWhisper(apiKey: string, model = "whisper-large-v3") {
         continue;
       }
       if (!res.ok) throw new Error(`Groq Whisper returned ${res.status}: ${(await res.text()).slice(0, 300)}`);
-      const body = (await res.json()) as { segments?: RawSegment[] };
+      const body = (await res.json()) as { duration?: number; segments?: RawSegment[] };
+      // Groq bills Whisper by audio length.
+      recordUsage({ provider: "groq", model, audioSeconds: body.duration ?? body.segments?.at(-1)?.end });
       return whisperSegments(body.segments ?? [], offsetMs);
     }
   }

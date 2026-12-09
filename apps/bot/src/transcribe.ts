@@ -8,6 +8,7 @@ import { db } from "./db";
 import { fullName, isBotName } from "./meet/names";
 import { gemini } from "./gemini";
 import { notesOn } from "./summarize";
+import { recordUsage, withUsage } from "./usage";
 import { ownGeminiKey } from "./user-keys";
 import { assignSpeakers, groqWhisper, scriptLanguage, type WhisperSegment } from "./whisper";
 
@@ -18,6 +19,7 @@ export interface TranscriptionProvider {
 }
 
 type DeepgramResponse = {
+  metadata?: { duration?: number };
   results?: {
     channels?: { detected_language?: string; language_confidence?: number; alternatives?: { confidence?: number }[] }[];
     utterances?: {
@@ -147,7 +149,10 @@ export function deepgram(apiKey: string, extraLanguages: string[] = [], bangla?:
       signal: AbortSignal.timeout(15 * 60_000),
     });
     if (!res.ok) throw new Error(`Deepgram returned ${res.status}: ${(await res.text()).slice(0, 300)}`);
-    return attempt((await res.json()) as DeepgramResponse, language);
+    const body = (await res.json()) as DeepgramResponse;
+    // Deepgram bills by audio length, once per pass.
+    recordUsage({ provider: "deepgram", model: "nova-3", audioSeconds: body.metadata?.duration });
+    return attempt(body, language);
   }
 
   return {
@@ -468,7 +473,9 @@ export async function transcribePending(providerFor: (geminiKey?: string) => Tra
       participants: botSessions.participants,
       meetingId: botSessions.meetingId,
       again: botSessions.retranscribeRequestedAt,
+      ownerId: users.id,
       geminiKey: users.geminiApiKey,
+      requesterId: requester.id,
       requesterKey: requester.geminiApiKey,
     })
     .from(botSessions)
@@ -493,10 +500,19 @@ export async function transcribePending(providerFor: (geminiKey?: string) => Tra
     const log = (msg: string) => console.log(`[transcribe ${s.id}] ${msg}`);
     try {
       // Regenerate uses the Gemini key of whoever pressed it (a shared copy's viewer), else the owner's.
-      const provider = providerFor((s.again && ownGeminiKey(s.requesterKey)) || ownGeminiKey(s.geminiKey));
+      const requesterKey = s.again ? ownGeminiKey(s.requesterKey) : undefined;
+      const ownKey = requesterKey || ownGeminiKey(s.geminiKey);
+      const provider = providerFor(ownKey);
       const audio = await readFile(path.join(config.STORAGE_DIR, s.key!));
       log(`Sending ${audio.length} bytes to ${provider.name}`);
-      const result = await provider.transcribe(audio, "audio/webm");
+      // Counts this call's usage for the admin panel, against whoever asked for a regenerated transcript.
+      const usage = {
+        userId: (s.again && s.requesterId) || s.ownerId,
+        meetingId: s.meetingId,
+        task: "transcribe" as const,
+        ownKey: Boolean(ownKey),
+      };
+      const result = await withUsage(usage, () => provider.transcribe(audio, "audio/webm"));
       const { language } = result;
       const segments = nameTranscript(result.segments, s.timeline, s.participants);
       if (s.again) {
