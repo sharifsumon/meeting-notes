@@ -228,9 +228,10 @@ export async function recordMeet(opts: MeetSessionOptions): Promise<MeetRecordin
     }
     // Ask for captions straight away (lines spoken before they come on can't be named), then tell people
     // the call is recorded before anything slower, then make sure captions took.
+    const captionsRequestedAt = Date.now();
     await requestCaptions(page).catch(() => {});
     await announce(page, opts.botName, log).catch((err) => log(`Could not post consent message: ${err}`));
-    await enableCaptions(page, log).catch((err) => log(`Could not turn on captions: ${err}`));
+    await enableCaptions(page, log, captionsRequestedAt).catch((err) => log(`Could not turn on captions: ${err}`));
     const title = await meetingTitle(page);
     if (title) await Promise.resolve(opts.onTitle?.(title)).catch((err) => log(`Title update failed: ${err}`));
     const seen = new Set<string>();
@@ -485,14 +486,18 @@ async function requestCaptions(page: Page) {
   else await captionsShortcut(page);
 }
 
-async function enableCaptions(page: Page, log: (m: string) => void) {
+/** How long Meet can take to turn captions on after a press; pressing the toggle again sooner turns them off. */
+const CAPTIONS_TAKE_MS = 5_000;
+
+async function enableCaptions(page: Page, log: (m: string) => void, requestedAt = 0) {
   // The watcher polls for the captions area itself, so it's safe to start before captions show up.
   await page.evaluate(installCaptionWatcher);
   await dismissPopups(page);
   // Meet hides its toolbar, captions button included, until the mouse moves.
   await page.mouse.move(640, 600).catch(() => {});
-  // Give the early request a moment to take before pressing any toggle again.
-  await waitForCaptions(page, 3_000);
+  // Give the early request at least as long as any other press to take, with some slack, before pressing
+  // a toggle again; posting the notice may have used up some of that time already.
+  await waitForCaptions(page, Math.max(0, requestedAt + CAPTIONS_TAKE_MS + 2_000 - Date.now()));
 
   // Each way of turning captions on is a toggle, so only try the next one once captions are
   // clearly still off. Meet can take several seconds to turn them on.
@@ -512,7 +517,7 @@ async function enableCaptions(page: Page, log: (m: string) => void) {
     if (state === "on") return log("Captions on; noting who speaks");
     await attempt().catch(() => {});
     await page.keyboard.press("Escape").catch(() => {});
-    const after = await waitForCaptions(page, 5_000);
+    const after = await waitForCaptions(page, CAPTIONS_TAKE_MS);
     if (after === "on") return log(`Captions on (${how}); noting who speaks`);
     if (after === "unknown") break; // can't tell; another toggle might turn them off again
   }
