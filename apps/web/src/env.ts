@@ -11,8 +11,10 @@ const schema = z.object({
   AUTH_MICROSOFT_ENTRA_ID_ID: z.string().min(1).optional(),
   AUTH_MICROSOFT_ENTRA_ID_SECRET: z.string().min(1).optional(),
   STORAGE_DIR: z.string().min(1).default("/var/lib/meetingnotes/recordings"),
-  // Comma-separated emails that can open the admin panel (/admin). Nobody can when unset.
-  ADMIN_EMAILS: z.string().default(""),
+  // The admin panel's own login (/admin). Nobody can sign in when either is unset.
+  // Make the hash with: pnpm --filter @minuteflow/web admin-password
+  ADMIN_USERNAME: z.string().min(1).optional(),
+  ADMIN_PASSWORD_HASH: z.string().min(1).optional(),
 });
 
 let cached: z.infer<typeof schema> | undefined;
