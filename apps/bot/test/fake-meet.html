@@ -53,11 +53,16 @@
       const ctx = new AudioContext();
       const osc = ctx.createOscillator();
       const dest = ctx.createMediaStreamDestination();
-      osc.connect(dest); osc.start();
+      if (params.get("silentTracks")) {
+        // Meet's newer way: the tone reaches the speakers, but not through the received tracks.
+        osc.connect(ctx.destination); osc.start();
+        const quiet = ctx.createConstantSource(); quiet.offset.value = 0; quiet.connect(dest); quiet.start();
+      } else { osc.connect(dest); osc.start(); }
       const pc1 = new RTCPeerConnection(), pc2 = new RTCPeerConnection();
       pc1.onicecandidate = (e) => e.candidate && pc2.addIceCandidate(e.candidate);
       pc2.onicecandidate = (e) => e.candidate && pc1.addIceCandidate(e.candidate);
-      pc2.ontrack = (e) => { const a = new Audio(); a.srcObject = new MediaStream([e.track]); a.muted = true; a.play(); };
+      // Like Meet, the page plays what it receives.
+      pc2.ontrack = (e) => { const a = new Audio(); a.srcObject = new MediaStream([e.track]); a.play(); };
       dest.stream.getTracks().forEach((t) => pc1.addTrack(t, dest.stream));
       await pc1.setLocalDescription(await pc1.createOffer());
       await pc2.setRemoteDescription(pc1.localDescription);
@@ -75,6 +80,15 @@
         document.getElementById("call").hidden = false;
         document.getElementById("waitroom").hidden = true;
         startRemoteAudio();
+        // A toast with words that also mean "ended" while the bot is still in the call.
+        if (params.get("toastMs")) setTimeout(() => {
+          const t = document.createElement("p"); t.textContent = "You left the meeting"; document.getElementById("call").append(t);
+          setTimeout(() => t.remove(), 3000);
+        }, Number(params.get("toastMs")));
+        // The toolbar blinks out for a moment.
+        if (params.get("blinkMs")) setTimeout(() => {
+          const b = document.getElementById("leave"); b.hidden = true; setTimeout(() => (b.hidden = false), 1000);
+        }, Number(params.get("blinkMs")));
         if (ownerLeaveMs) setTimeout(() => { others = others.filter((n) => n !== owner); render(); }, Number(ownerLeaveMs));
         setTimeout(() => { others = []; render(); document.getElementById("alone").hidden = false; }, callMs);
       }, Number(params.get("admitMs") ?? 500));

@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { execFileSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 
 // Runs a real browser against test/fake-meet.html. Needs CHROME_PATH (skipped otherwise).
@@ -9,8 +10,24 @@ Object.assign(process.env, {
   DATABASE_URL: process.env.DATABASE_URL ?? "postgres://unused",
   REDIS_URL: process.env.REDIS_URL ?? "redis://unused",
   STORAGE_DIR: process.env.STORAGE_DIR ?? "/tmp",
-  BOT_HEADLESS: "true",
+  // CI runs these with a visible Chrome on a virtual display (BOT_HEADLESS=false), like the server.
+  BOT_HEADLESS: process.env.BOT_HEADLESS ?? "true",
 });
+
+// PulseAudio, for the system-audio recorder (skipped without it). The bot starts a daemon if none runs.
+const pulse = (() => {
+  try {
+    execFileSync("pactl", ["info"], { stdio: "ignore" });
+    return true;
+  } catch {}
+  try {
+    execFileSync("pulseaudio", ["--start", "--exit-idle-time=-1"], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+})();
+const sinks = () => execFileSync("pactl", ["list", "short", "sinks"]).toString().split("\n").filter((l) => l.includes("mf_")).length;
 
 const fakeMeet = (query: string) =>
   `${pathToFileURL(path.resolve(import.meta.dirname, "../../test/fake-meet.html"))}?${query}`;
@@ -34,6 +51,7 @@ describe.skipIf(!chrome || !existsSync(chrome))("recordMeet (fake Meet page)", (
 
     const result = await recordMeet({
       url: fakeMeet("callMs=6000"),
+      audioCapture: "webrtc",
       botName: "Notetaker for Test",
       onChunk: async (b64) => void chunks.push(Buffer.from(b64, "base64")),
       leaveBy: new Date(Date.now() + 60_000),
@@ -53,6 +71,48 @@ describe.skipIf(!chrome || !existsSync(chrome))("recordMeet (fake Meet page)", (
     // ~8s of 64 kbps opus should be well over 10 KB.
     expect(audio.length).toBeGreaterThan(10_000);
     expect(logs.join("\n")).not.toMatch(/consent message/);
+  }, 60_000);
+
+  it("says it only hears silence when Meet's tracks carry nothing and there's no system recorder", async () => {
+    const { recordMeet } = await import("./join");
+    const logs: string[] = [];
+    await recordMeet({
+      url: fakeMeet("callMs=5000&silentTracks=1"),
+      audioCapture: "webrtc",
+      botName: "Notetaker for Test",
+      onChunk: async () => {},
+      leaveBy: new Date(Date.now() + 60_000),
+      aloneTimeoutMs: 1_000,
+      levelLogMs: 2_000,
+      log: (m) => logs.push(m),
+    });
+    expect(logs.join("\n")).toMatch(/Only hearing silence/);
+  }, 60_000);
+
+  // Headless Chrome plays no sound, so this needs a visible one.
+  it.skipIf(!pulse || process.env.BOT_HEADLESS !== "false")("records what Chrome plays through its own audio sink, even when Meet's tracks are silent", async () => {
+    const { recordMeet } = await import("./join");
+    const chunks: Buffer[] = [];
+    const logs: string[] = [];
+    const sinksBefore = sinks();
+    const result = await recordMeet({
+      url: fakeMeet("callMs=6000&silentTracks=1"),
+      audioCapture: "system",
+      botName: "Notetaker for Test",
+      onChunk: async (b64) => void chunks.push(Buffer.from(b64, "base64")),
+      leaveBy: new Date(Date.now() + 60_000),
+      aloneTimeoutMs: 2_000,
+      levelLogMs: 2_000,
+      log: (m) => logs.push(m),
+    });
+    expect(result.reason).toBe("everyone else left");
+    expect(logs.join("\n")).toMatch(/Audio level: peak -?\d+ dBFS \(system audio\)/);
+    expect(logs.join("\n")).not.toMatch(/Only hearing silence/);
+    const audio = Buffer.concat(chunks);
+    expect(audio.subarray(0, 4).toString("hex")).toBe("1a45dfa3");
+    expect(audio.length).toBeGreaterThan(10_000);
+    // The bot's sink is gone again.
+    expect(sinks()).toEqual(sinksBefore);
   }, 60_000);
 
   it("asks to join right away, reports progress, and leaves after the owner does", async () => {
@@ -95,6 +155,21 @@ describe.skipIf(!chrome || !existsSync(chrome))("recordMeet (fake Meet page)", (
       log: () => {},
     });
     expect(result.reason).toBe("everyone else left");
+  }, 60_000);
+
+  it("stays in the call when a toast says the meeting ended, or the toolbar blinks out", async () => {
+    const { recordMeet } = await import("./join");
+    const logs: string[] = [];
+    const result = await recordMeet({
+      url: fakeMeet("guests=1&toastMs=1000&blinkMs=5000&callMs=9000"),
+      botName: "Notetaker for Sharif",
+      onChunk: async () => {},
+      leaveBy: new Date(Date.now() + 60_000),
+      aloneTimeoutMs: 1_000,
+      log: (m) => logs.push(m),
+    });
+    expect(result.reason).toBe("everyone else left");
+    expect(logs.join("\n")).toMatch(/still in the call; staying/);
   }, 60_000);
 
   it("notes who the captions show speaking, the participants and the call's name", async () => {

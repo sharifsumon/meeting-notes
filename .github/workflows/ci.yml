@@ -27,14 +27,16 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # The bot splits long recordings with ffmpeg, and its tests make audio with it.
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      # The bot splits long recordings with ffmpeg, and its tests make audio with it. It records calls through
+      # PulseAudio, with a visible Chrome on a virtual display, like the server.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg pulseaudio pulseaudio-utils xvfb
       - run: pnpm typecheck
       - run: pnpm db:migrate
         env:
           DATABASE_URL: postgres://mf:mf@localhost:5432/mf
-      - run: pnpm test
+      - run: xvfb-run -a pnpm test
         env:
+          BOT_HEADLESS: "false"
           # Runs the bot against a fake Meet page with the runner's Chrome.
           CHROME_PATH: /usr/bin/google-chrome
           TEST_DATABASE_URL: postgres://mf:mf@localhost:5432/mf

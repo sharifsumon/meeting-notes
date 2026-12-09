@@ -13,6 +13,10 @@ const schema = z.object({
   BOT_PROFILE_DIR: z.string().min(1).optional(),
   // The name Meet shows for the bot's Google account, so the bot leaves itself out of attendee lists.
   BOT_ACCOUNT_NAME: z.string().min(1).default("Minute Flow"),
+  // How the call's audio is recorded. system: what the bot's Chrome plays, through a PulseAudio sink of its
+  // own (needs pulseaudio and ffmpeg). webrtc: Meet's audio tracks, tapped inside the page. auto: system
+  // when PulseAudio works, else webrtc.
+  BOT_AUDIO_CAPTURE: z.enum(["auto", "system", "webrtc"]).default("auto"),
   // How many meetings this worker records at once (each is one browser).
   BOT_CONCURRENCY: z.coerce.number().int().positive().default(2),
   // Join this many seconds before the scheduled start.

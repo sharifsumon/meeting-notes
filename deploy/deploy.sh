@@ -43,6 +43,8 @@ fi
 
 # Bangla calls longer than ~25 MB are split with ffmpeg before transcription.
 command -v ffmpeg >/dev/null || { apt-get update -qq && apt-get install -y -qq ffmpeg; }
+# The bot records what its Chrome plays through a PulseAudio sink of its own (it starts the daemon itself).
+command -v pactl >/dev/null || { apt-get update -qq && apt-get install -y -qq pulseaudio pulseaudio-utils; }
 
 for svc in meetingnotes-web meetingnotes-bot; do
   install -m 644 "$APP_DIR/deploy/$svc.service" "/etc/systemd/system/$svc.service"
